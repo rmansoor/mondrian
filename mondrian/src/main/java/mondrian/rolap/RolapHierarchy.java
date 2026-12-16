@@ -1282,7 +1282,13 @@ public class RolapHierarchy extends HierarchyBase {
     @Override
     public Map<? extends Member, Access> getMemberChildren( List<RolapMember> parentMembers, List<RolapMember> children,
                                                             MemberChildrenConstraint constraint ) {
-      return memberReader.getMemberChildren( parentMembers, new SubstitutingMemberList( children ), constraint );
+      // The reader below caches the children with their parents for every role, so it must not get this role's
+      // substitutes. (For a single parent, SmartRestrictedMemberReader takes the substitute out.)
+      List<RolapMember> parents = new ArrayList<>( parentMembers.size() );
+      for ( RolapMember parent : parentMembers ) {
+        parents.add( desubstitute( parent ) );
+      }
+      return memberReader.getMemberChildren( parents, new SubstitutingMemberList( children ), constraint );
     }
 
     public RolapMember substitute( RolapMember member, Access access ) {
