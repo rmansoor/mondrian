@@ -44,7 +44,7 @@ import java.util.*;
 public class SqlContextConstraint
     implements MemberChildrenConstraint, TupleConstraint
 {
-    private final List<Object> cacheKey;
+    private final ConstraintCacheKey cacheKey;
     private Evaluator evaluator;
     private boolean strict;
 
@@ -220,7 +220,7 @@ public class SqlContextConstraint
     SqlContextConstraint(RolapEvaluator evaluator, boolean strict) {
         this.evaluator = evaluator.push();
         this.strict = strict;
-        cacheKey = new ArrayList<Object>();
+        List<Object> cacheKey = new ArrayList<Object>();
         cacheKey.add(getClass());
         cacheKey.add(strict);
 
@@ -255,6 +255,9 @@ public class SqlContextConstraint
         if (evaluator.getCube().isVirtual()) {
             cacheKey.addAll(evaluator.getCube().getBaseCubes());
         }
+        // CWBA-456: a limited role puts every member it may see into the
+        // key, which is looked up for each member row read.
+        this.cacheKey = ConstraintCacheKey.of(cacheKey);
     }
 
     /**
