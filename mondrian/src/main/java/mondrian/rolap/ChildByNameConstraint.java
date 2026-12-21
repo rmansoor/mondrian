@@ -48,7 +48,7 @@ class ChildByNameConstraint extends DefaultMemberChildrenConstraint {
             this.childNames[i++] = name.name;
         }
         this.cacheKey = Arrays.asList(
-            ChildByNameConstraint.class, this.childNames);
+            ChildByNameConstraint.class, Arrays.asList(this.childNames));
     }
 
     @Override

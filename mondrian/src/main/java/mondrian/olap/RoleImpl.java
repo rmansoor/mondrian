@@ -39,6 +39,12 @@ public class RoleImpl implements Role {
         new HashMap<Hierarchy, HierarchyAccessImpl>();
     private static final Logger LOGGER =
         LogManager.getLogger(RoleImpl.class);
+    /**
+     * Cubes this role can't use, whatever else it grants.
+     * See {@link #refuse}.
+     */
+    private final Set<Cube> refusedCubes = new HashSet<Cube>();
+    private final String name;
     private final List<Object[]> hashCache = new ArrayList<Object[]>();
     private int hash = 0;
 
@@ -46,6 +52,23 @@ public class RoleImpl implements Role {
      * Creates a role with no permissions.
      */
     public RoleImpl() {
+        this(null);
+    }
+
+    /**
+     * Creates a role with no permissions.
+     *
+     * @param name Name for messages, or null
+     */
+    public RoleImpl(String name) {
+        this.name = name;
+    }
+
+    /**
+     * Returns the role's name in the schema, or null if it has none.
+     */
+    public String getName() {
+        return name;
     }
 
     public int hashCode() {
@@ -79,11 +102,12 @@ public class RoleImpl implements Role {
     }
 
     protected RoleImpl clone() {
-        RoleImpl role = new RoleImpl();
+        RoleImpl role = new RoleImpl(name);
         role.mutable = mutable;
         role.schemaGrants.putAll(schemaGrants);
         role.cubeGrants.putAll(cubeGrants);
         role.dimensionGrants.putAll(dimensionGrants);
+        role.refusedCubes.addAll(refusedCubes);
         role.hashCache.addAll(hashCache);
         for (Map.Entry<Hierarchy, HierarchyAccessImpl> entry
             : hierarchyGrants.entrySet())
@@ -198,8 +222,54 @@ public class RoleImpl implements Role {
         hash = 0;
     }
 
+    /**
+     * Refuses this role a cube, because the members that limit it in one of
+     * the cube's hierarchies don't exist. No other grant opens the cube again.
+     *
+     * <p>In a union the role adds nothing for this cube: neither access nor,
+     * as {@link #getAccessDetails} returns null, a wider rollup policy.
+     *
+     * @param cube Cube to refuse
+     */
+    public void refuse(Cube cube) {
+        assert cube != null;
+        assert isMutable();
+        refusedCubes.add(cube);
+        hashCache.add(
+            new Object[] {
+                cube.getClass().getName(),
+                cube.getName(),
+                "REFUSED"});
+        hash = 0;
+    }
+
+    /** Whether a dimension is one of a cube that this role can't use. */
+    private boolean isRefused(Dimension dimension) {
+        if (refusedCubes.isEmpty()) {
+            return false;
+        }
+        if (dimension instanceof RolapCubeDimension) {
+            return refusedCubes.contains(
+                ((RolapCubeDimension) dimension).getCube());
+        }
+        if (dimension.isMeasures()) {
+            // The measures' dimension doesn't know its cube.
+            for (Cube cube : refusedCubes) {
+                for (Dimension cubeDimension : cube.getDimensions()) {
+                    if (cubeDimension == dimension) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     public Access getAccess(Cube cube) {
         assert cube != null;
+        if (refusedCubes.contains(cube)) {
+            return Access.NONE;
+        }
         // Check for explicit rules.
         // Both 'custom' and 'all' are good enough
         Access access = cubeGrants.get(cube);
@@ -260,6 +330,9 @@ public class RoleImpl implements Role {
 
     public Access getAccess(Dimension dimension) {
         assert dimension != null;
+        if (isRefused(dimension)) {
+            return Access.NONE;
+        }
         // Check for explicit rules.
         Access access = getDimensionGrant(dimension);
         if (access == Access.CUSTOM) {
@@ -458,6 +531,9 @@ public class RoleImpl implements Role {
 
     public Access getAccess(Hierarchy hierarchy) {
         assert hierarchy != null;
+        if (isRefused(hierarchy.getDimension())) {
+            return Access.NONE;
+        }
         HierarchyAccessImpl hierarchyAccess = hierarchyGrants.get(hierarchy);
         if (hierarchyAccess != null) {
             LOGGER.trace(
@@ -486,6 +562,9 @@ public class RoleImpl implements Role {
 
     public HierarchyAccess getAccessDetails(Hierarchy hierarchy) {
         Util.assertPrecondition(hierarchy != null, "hierarchy != null");
+        if (isRefused(hierarchy.getDimension())) {
+            return null;
+        }
         if (hierarchyGrants.containsKey(hierarchy)) {
             return hierarchyGrants.get(hierarchy);
         }
@@ -514,6 +593,9 @@ public class RoleImpl implements Role {
 
     public Access getAccess(Level level) {
         assert level != null;
+        if (isRefused(level.getDimension())) {
+            return Access.NONE;
+        }
         HierarchyAccessImpl hierarchyAccess =
                 hierarchyGrants.get(level.getHierarchy());
         if (hierarchyAccess != null
@@ -573,12 +655,11 @@ public class RoleImpl implements Role {
      *
      * @pre member != null
      * @pre isMutable()
-     * @pre getAccess(member.getHierarchy()) == Access.CUSTOM
+     * @pre the hierarchy's own grant is Access.CUSTOM
      */
     public void grant(Member member, Access access) {
         Util.assertPrecondition(member != null, "member != null");
         assert isMutable();
-        assert getAccess(member.getHierarchy()) == Access.CUSTOM;
         HierarchyAccessImpl hierarchyAccess =
             hierarchyGrants.get(member.getHierarchy());
         assert hierarchyAccess != null;
@@ -597,6 +678,9 @@ public class RoleImpl implements Role {
         // Always allow access to calculated members.
         if (member.isCalculatedInQuery()) {
             return Access.ALL;
+        }
+        if (isRefused(member.getDimension())) {
+            return Access.NONE;
         }
         // Check if the parent hierarchy has any access
         // rules for this.

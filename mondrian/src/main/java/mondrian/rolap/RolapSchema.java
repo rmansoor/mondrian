@@ -645,7 +645,7 @@ public class RolapSchema implements Schema {
       return createUnionRole( xmlRole );
     }
 
-    RoleImpl role = new RoleImpl();
+    RoleImpl role = new RoleImpl( xmlRole.name );
 
     for ( MondrianDef.SchemaGrant schemaGrant : xmlRole.schemaGrants ) {
       handleSchemaGrant( role, schemaGrant );
@@ -731,7 +731,11 @@ public class RolapSchema implements Schema {
 
     final boolean ignoreInvalidMembers = MondrianProperties.instance().IgnoreInvalidMembers.get();
 
-    int membersRejected = 0;
+    // Without a member to go by, the role can't be limited as intended
+    boolean anyGranted = false;
+    boolean anyGrantedFound = false;
+    boolean anyFound = false;
+    List<String> missing = new ArrayList<>();
 
     if ( grant.memberGrants.length > 0 ) {
       if ( hierarchyAccess != Access.CUSTOM ) {
@@ -739,13 +743,16 @@ public class RolapSchema implements Schema {
       }
 
       for ( MondrianDef.MemberGrant memberGrant : grant.memberGrants ) {
+        final Access memberAccess = getAccess( memberGrant.access, memberAllowed );
+        anyGranted |= memberAccess != Access.NONE;
+
         Member member =
           reader.withLocus().getMemberByUniqueName( Util.parseIdentifier( memberGrant.member ), !ignoreInvalidMembers );
 
         if ( member == null ) {
           // They asked to ignore members that don't exist (e.g. [Store].[USA].[Foo]), so ignore this grant too.
           assert ignoreInvalidMembers;
-          membersRejected++;
+          missing.add( memberGrant.member );
           continue;
         }
 
@@ -753,17 +760,28 @@ public class RolapSchema implements Schema {
           throw Util.newError( "Member '" + member + "' is not in hierarchy '" + hierarchy + "'" );
         }
 
-        role.grant( member, getAccess( memberGrant.access, memberAllowed ) );
+        role.grant( member, memberAccess );
+        anyFound = true;
+        anyGrantedFound |= memberAccess != Access.NONE;
       }
     }
 
-    if ( membersRejected > 0 && grant.memberGrants.length == membersRejected ) {
-      if ( LOGGER.isTraceEnabled() ) {
-        LOGGER.trace( "Rolling back grants of Hierarchy '{}' to NONE, because it contains no valid restricted members",
-          hierarchy.getUniqueName() );
-      }
+    // Taking away only the hierarchy would leave the cube's totals without any limit. And when the members it grants are
+    // gone but one it hides is left, the role would see everything except that one.
+    final boolean refused = !missing.isEmpty() && !( anyGranted ? anyGrantedFound : anyFound );
 
+    if ( refused ) {
       role.grant( hierarchy, Access.NONE, null, null, rollupPolicy );
+      role.refuse( cube );
+    }
+
+    if ( !missing.isEmpty() ) {
+      // Once for each time the schema is loaded, as that is when roles are made. The server's log leaves out warnings.
+      LOGGER.error( ( "Role '" + role.getName() + "', cube '" + cube.getName() + "', hierarchy '" + hierarchy.getUniqueName() + "': "
+        + ( refused ? "the role can't use this cube, because the members that limit it don't exist: "
+        : "the role works without its grants on members that don't exist: " )
+        + missing.subList( 0, Math.min( missing.size(), 20 ) )
+        + ( missing.size() > 20 ? " and " + ( missing.size() - 20 ) + " more" : "" ) ).replaceAll( "\\R", " " ) );
     }
   }
 

@@ -129,8 +129,16 @@ public class MemberCacheHelper implements MemberCache {
                 sqlConstraintFactory.getMemberChildrenConstraint(null);
         }
         if (constraint instanceof ChildByNameConstraint) {
-            return findNamedChildrenInCache(
+            final List<RolapMember> children = findNamedChildrenInCache(
                 member, ((ChildByNameConstraint) constraint).getChildNames());
+            if (children != null) {
+                return children;
+            }
+            // Names that are known not to exist, if we ignore those. That
+            // says nothing about the parent's other children.
+            final List<RolapMember> none =
+                mapMemberToChildren.get(member, constraint);
+            return none == null ? null : new ArrayList<>(none);
         }
         return mapMemberToChildren.get(member, constraint);
     }
@@ -144,17 +152,6 @@ public class MemberCacheHelper implements MemberCache {
     {
         Collection<RolapMember> children =
             checkDefaultAndNamedChildrenCache(parent);
-        if ((props.IgnoreInvalidMembers.get()
-          || props.IgnoreInvalidMembersDuringQuery.get())
-          && children != null
-          && children.isEmpty())
-        {
-              // This can happen when we're telling mondrian to ignore
-              // invalid members. We have an empty collection representing
-              // the absence of a named child for a given parent. This does
-              // not mean we missed loading children.
-              return new ArrayList<>(children);
-        }
 
         // Convert Collection to List for predicate filtering.
         final List<RolapMember> childrenList =
@@ -203,7 +200,7 @@ public class MemberCacheHelper implements MemberCache {
                 sqlConstraintFactory.getMemberChildrenConstraint(null);
         }
         if (constraint instanceof ChildByNameConstraint) {
-            putChildrenInChildNameCache(member, children);
+            putChildrenInChildNameCache(member, constraint, children);
         } else {
             mapMemberToChildren.put(member, constraint, children);
         }
@@ -211,20 +208,25 @@ public class MemberCacheHelper implements MemberCache {
 
     private void putChildrenInChildNameCache(
         final RolapMember parent,
+        final MemberChildrenConstraint constraint,
         final List<RolapMember> children)
     {
         if (children == null ) {
             return;
         }
 
-        if ((!props.IgnoreInvalidMembers.get()
-          && !props.IgnoreInvalidMembersDuringQuery.get())
-          && children.isEmpty())
-        {
+        if (children.isEmpty()) {
           // This is a special case. If we told mondrian to ignore
           // non-existing members, we still need to cache empty lists.
           // If this optimization does not kicks in, we'll keep loading
-          // non existing children of null members.
+          // non existing children of null members. The empty list is only
+          // for these names: as an entry of the named children it would
+          // make the parent's other children look missing as well.
+          if (props.IgnoreInvalidMembers.get()
+              || props.IgnoreInvalidMembersDuringQuery.get())
+          {
+              mapMemberToChildren.put(parent, constraint, children);
+          }
           return;
         }
 
