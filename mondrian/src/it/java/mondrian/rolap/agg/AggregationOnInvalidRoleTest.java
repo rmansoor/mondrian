@@ -13,6 +13,7 @@
 
 package mondrian.rolap.agg;
 
+import mondrian.olap.Util;
 import mondrian.test.TestContext;
 import mondrian.test.loader.CsvDBTestCase;
 
@@ -58,13 +59,23 @@ public class AggregationOnInvalidRoleTest extends CsvDBTestCase {
     }
 
 
-    public void test_ExecutesCorrectly_WhenIgnoringInvalidMembers() {
+    /**
+     * The only member that limits the role doesn't exist, so the role can't use
+     * the cube: its figures would count everything.
+     */
+    public void test_RefusesCube_WhenIgnoringInvalidMembers() {
         TestContext context = getTestContext().withFreshConnection();
         try {
             executeAnalyzerQuery(context);
+        } catch (RuntimeException e) {
+            String message = Util.getErrorMessage(e);
+            assertTrue(
+                message, message.contains("'mondrian2225' not found"));
+            return;
         } finally {
             context.close();
         }
+        fail("The role should not see the cube");
     }
 
 
